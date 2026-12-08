@@ -1,9 +1,13 @@
 package main
 
 import (
-  "github.com/spark8899/gowallet/cmd"
+	"os"
+
+	"github.com/spark8899/gowallet/cmd"
 )
 
 func main() {
-  cmd.Execute()
+	if err := cmd.Execute(); err != nil {
+		os.Exit(1)
+	}
 }

@@ -3,138 +3,140 @@ package hdwallet
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
 var (
-	// ErrInvalidPathFormat indicates the path doesn't match BIP32 format
+	// ErrInvalidPathFormat indicates the path doesn't match BIP32 format.
 	ErrInvalidPathFormat = errors.New("invalid derivation path format")
-	// ErrPathTooDeep indicates the derivation path has too many levels
+	// ErrPathTooDeep indicates the derivation path has too many levels.
 	ErrPathTooDeep = errors.New("derivation path is too deep")
-	// ErrInvalidPurpose indicates an unsupported purpose value
+	// ErrInvalidPurpose indicates an unsupported BIP purpose value.
 	ErrInvalidPurpose = errors.New("invalid purpose in derivation path")
-	// ErrEntropyTooShort indicates insufficient entropy bits
-	ErrEntropyTooShort = errors.New("entropy is too short")
-	// ErrEntropyAllZeros indicates entropy consists of all zeros
-	ErrEntropyAllZeros = errors.New("entropy is all zeros (weak randomness)")
-	// ErrEntropyPoorQuality indicates entropy fails randomness checks
-	ErrEntropyPoorQuality = errors.New("entropy has poor randomness quality")
+	// ErrPathNotHardened indicates a BIP44/49/84/86 hardened level is missing '.
+	ErrPathNotHardened = errors.New("derivation path level must be hardened")
+	// ErrPathIndexOverflow indicates a path index exceeds the BIP32 uint31 limit (2^31 - 1).
+	ErrPathIndexOverflow = errors.New("derivation path index exceeds maximum allowed value")
+	// ErrInvalidMnemonicSize indicates an unsupported BIP39 mnemonic word count or entropy bit size.
+	ErrInvalidMnemonicSize = errors.New("invalid mnemonic size: supported word counts are 12, 15, 18, 21, 24")
+	// ErrEntropyInvalidLength indicates entropy length is not a valid BIP39 bit size.
+	ErrEntropyInvalidLength = errors.New("invalid entropy length: must be 128, 160, 192, 224, or 256 bits")
+	// ErrEntropyDegenerate indicates entropy consists of all identical degenerate bytes (all 0x00 or all 0xff).
+	ErrEntropyDegenerate = errors.New("entropy is degenerate (all zeros or all ones)")
 )
 
 const (
-	maxPathDepth   = 10  // Maximum recommended depth for derivation paths
-	minEntropyBits = 128 // Minimum entropy bits (BIP39 minimum)
+	maxPathDepth = 10 // Maximum derivation levels after 'm'
 )
 
-// Regex to validate BIP32 path format: m/44'/60'/0'/0/0
+// pathRegex matches BIP32 paths such as m/44'/60'/0'/0/0.
 var pathRegex = regexp.MustCompile(`^m(/\d+'?)+$`)
 
-// ValidateDerivationPath validates a BIP32/BIP44 derivation path
+// ValidateWordCount validates a BIP39 word count (12, 15, 18, 21, 24)
+// and returns the corresponding entropy bit size.
+func ValidateWordCount(words int) (int, error) {
+	switch words {
+	case 12:
+		return 128, nil
+	case 15:
+		return 160, nil
+	case 18:
+		return 192, nil
+	case 21:
+		return 224, nil
+	case 24:
+		return 256, nil
+	default:
+		return 0, fmt.Errorf("%w: got %d", ErrInvalidMnemonicSize, words)
+	}
+}
+
+// ValidateEntropyBitSize checks whether bitSize is a valid BIP39 entropy length.
+func ValidateEntropyBitSize(bitSize int) error {
+	switch bitSize {
+	case 128, 160, 192, 224, 256:
+		return nil
+	default:
+		return fmt.Errorf("%w: got %d bits", ErrEntropyInvalidLength, bitSize)
+	}
+}
+
+// ValidateDerivationPath validates a BIP32/BIP44 derivation path.
 //
 // A valid path must:
-//  1. Start with 'm' and have at least one level
+//  1. Start with 'm' and have at least one derivation level
 //  2. Follow the format m/level1/level2/.../levelN
-//  3. Each level is a non-negative integer, optionally followed by ' for hardened
-//  4. Not exceed maximum depth (default 10)
-//  5. Have a standard purpose (44, 49, or 84) if specified
+//  3. Not exceed maxPathDepth levels after 'm'
+//  4. Have every index within [0, 2^31-1] to prevent BIP32 hardened bit overflow
+//  5. Use a standard BIP purpose (44, 49, 84, or 86) with hardened notation (')
+//     on the purpose, coin_type (if present), and account (if present) levels
 func ValidateDerivationPath(pathStr string) error {
-	if pathStr == "" {
+	if pathStr == "" || !pathRegex.MatchString(pathStr) {
 		return ErrInvalidPathFormat
 	}
 
-	// Check basic format
-	if !pathRegex.MatchString(pathStr) {
-		return ErrInvalidPathFormat
-	}
-
-	// Parse and count depth
 	parts := strings.Split(pathStr, "/")
-	if len(parts) > maxPathDepth {
-		return fmt.Errorf("%w: depth %d exceeds maximum %d", ErrPathTooDeep, len(parts), maxPathDepth)
+	levels := parts[1:] // Exclude leading "m"
+	if len(levels) > maxPathDepth {
+		return fmt.Errorf("%w: depth %d exceeds maximum %d", ErrPathTooDeep, len(levels), maxPathDepth)
 	}
 
-	// Validate purpose (first level after m) if present
-	if len(parts) >= 2 {
-		purposeStr := strings.TrimSuffix(parts[1], "'")
-		purpose, err := strconv.Atoi(purposeStr)
-		if err != nil {
-			return fmt.Errorf("invalid purpose: %w", err)
+	for i, lvl := range levels {
+		hardened := strings.HasSuffix(lvl, "'")
+		numStr := strings.TrimSuffix(lvl, "'")
+
+		idx, err := strconv.ParseUint(numStr, 10, 64)
+		if err != nil || idx > math.MaxInt32 {
+			return fmt.Errorf("%w: level %d (%q)", ErrPathIndexOverflow, i+1, lvl)
 		}
 
-		// Common BIP purposes:
-		// 44 - BIP44 (original HD wallet standard)
-		// 49 - BIP49 (SegWit in P2SH)
-		// 84 - BIP84 (Native SegWit)
-		validPurposes := []int{44, 49, 84}
-		valid := false
-		for _, vp := range validPurposes {
-			if purpose == vp {
-				valid = true
-				break
+		// Level 0 = purpose, Level 1 = coin_type, Level 2 = account.
+		// Per BIP43/44/49/84/86 these top levels MUST be hardened to prevent
+		// parent key recovery if an extended public key and a child private key leak.
+		if i == 0 {
+			switch idx {
+			case 44, 49, 84, 86:
+			default:
+				return fmt.Errorf("%w: %d (expected 44, 49, 84, or 86)", ErrInvalidPurpose, idx)
 			}
-		}
-		if !valid {
-			return fmt.Errorf("%w: %d (expected 44, 49, or 84)", ErrInvalidPurpose, purpose)
+			if !hardened {
+				return fmt.Errorf("%w: purpose %q", ErrPathNotHardened, lvl)
+			}
+		} else if (i == 1 || i == 2) && !hardened {
+			return fmt.Errorf("%w: level %d (%q)", ErrPathNotHardened, i+1, lvl)
 		}
 	}
 
 	return nil
 }
 
-// ValidateEntropy checks the quality of entropy bytes
+// ValidateEntropy performs sanity validation on BIP39 entropy bytes without
+// introducing statistical rejection bias on healthy CSPRNG outputs.
 //
-// Good entropy should:
-//  1. Be at least 128 bits (16 bytes) for BIP39
-//  2. Not be all zeros or any obvious pattern
-//  3. Have roughly 50% ones in binary representation (Hamming weight)
+// It verifies:
+//  1. Valid BIP39 byte length (16, 20, 24, 28, or 32 bytes)
+//  2. Entropy is not trivially degenerate (all 0x00 or all 0xff)
 func ValidateEntropy(entropy []byte) error {
-	// Check minimum length
-	entropyBits := len(entropy) * 8
-	if entropyBits < minEntropyBits {
-		return fmt.Errorf("%w: got %d bits, need at least %d", ErrEntropyTooShort, entropyBits, minEntropyBits)
+	if err := ValidateEntropyBitSize(len(entropy) * 8); err != nil {
+		return err
 	}
 
-	// Check for all zeros (extremely weak entropy)
 	allZero := true
+	allOnes := true
 	for _, b := range entropy {
-		if b != 0 {
+		if b != 0x00 {
 			allZero = false
-			break
+		}
+		if b != 0xff {
+			allOnes = false
+		}
+		if !allZero && !allOnes {
+			return nil
 		}
 	}
-	if allZero {
-		return ErrEntropyAllZeros
-	}
 
-	// Check Hamming weight (count of 1 bits)
-	// Good random data should have approximately 50% ones
-	ones := 0
-	for _, b := range entropy {
-		ones += hammingWeight(b)
-	}
-
-	totalBits := len(entropy) * 8
-	onesRatio := float64(ones) / float64(totalBits)
-
-	// Allow 40%-60% ones (looser than ideal 50% for practical use)
-	// This catches obvious non-random patterns while allowing normal variance
-	if onesRatio < 0.40 || onesRatio > 0.60 {
-		return fmt.Errorf("%w: hamming weight %.2f%% (expected 40-60%%)",
-			ErrEntropyPoorQuality, onesRatio*100)
-	}
-
-	return nil
-}
-
-// hammingWeight counts the number of 1 bits in a byte
-func hammingWeight(b byte) int {
-	count := 0
-	for i := 0; i < 8; i++ {
-		if b&(1<<i) != 0 {
-			count++
-		}
-	}
-	return count
+	return ErrEntropyDegenerate
 }

@@ -1,9 +1,39 @@
 package hdwallet
 
 import (
-	"strings"
+	"bytes"
+	"errors"
 	"testing"
 )
+
+func TestValidateWordCount(t *testing.T) {
+	tests := []struct {
+		words    int
+		wantBits int
+		wantErr  bool
+	}{
+		{12, 128, false},
+		{15, 160, false},
+		{18, 192, false},
+		{21, 224, false},
+		{24, 256, false},
+		{0, 0, true},
+		{-12, 0, true},
+		{13, 0, true},
+		{32, 0, true},
+	}
+
+	for _, tt := range tests {
+		got, err := ValidateWordCount(tt.words)
+		if (err != nil) != tt.wantErr {
+			t.Errorf("ValidateWordCount(%d) err = %v, wantErr %v", tt.words, err, tt.wantErr)
+			continue
+		}
+		if got != tt.wantBits {
+			t.Errorf("ValidateWordCount(%d) = %d, want %d", tt.words, got, tt.wantBits)
+		}
+	}
+}
 
 func TestValidateDerivationPath(t *testing.T) {
 	tests := []struct {
@@ -34,6 +64,11 @@ func TestValidateDerivationPath(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:    "valid BIP86 Taproot path",
+			path:    "m/86'/0'/0'/0/0",
+			wantErr: false,
+		},
+		{
 			name:    "path without m prefix",
 			path:    "44'/60'/0'/0/0",
 			wantErr: true,
@@ -46,7 +81,7 @@ func TestValidateDerivationPath(t *testing.T) {
 			errType: ErrInvalidPathFormat,
 		},
 		{
-			name:    "path too deep",
+			name:    "path too deep (11 levels after m)",
 			path:    "m/44'/60'/0'/0/0/1/2/3/4/5/6",
 			wantErr: true,
 			errType: ErrPathTooDeep,
@@ -63,9 +98,28 @@ func TestValidateDerivationPath(t *testing.T) {
 			errType: ErrInvalidPurpose,
 		},
 		{
-			name:    "path with mixed hardened notation",
+			name:    "unhardened purpose rejected",
+			path:    "m/44/60'/0'/0/0",
+			wantErr: true,
+			errType: ErrPathNotHardened,
+		},
+		{
+			name:    "unhardened coin_type rejected",
 			path:    "m/44'/60/0'/0/0",
-			wantErr: false,
+			wantErr: true,
+			errType: ErrPathNotHardened,
+		},
+		{
+			name:    "unhardened account rejected",
+			path:    "m/44'/60'/0/0/0",
+			wantErr: true,
+			errType: ErrPathNotHardened,
+		},
+		{
+			name:    "index overflow exceeding 2^31-1",
+			path:    "m/44'/60'/0'/0/2147483648",
+			wantErr: true,
+			errType: ErrPathIndexOverflow,
 		},
 	}
 
@@ -73,13 +127,11 @@ func TestValidateDerivationPath(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := ValidateDerivationPath(tt.path)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("ValidateDerivationPath() error = %v, wantErr %v", err, tt.wantErr)
+				t.Errorf("ValidateDerivationPath(%q) error = %v, wantErr %v", tt.path, err, tt.wantErr)
 				return
 			}
-			if tt.wantErr && tt.errType != nil {
-				if !strings.Contains(err.Error(), tt.errType.Error()) {
-					t.Errorf("ValidateDerivationPath() error = %v, want error containing %v", err, tt.errType)
-				}
+			if tt.wantErr && tt.errType != nil && !errors.Is(err, tt.errType) {
+				t.Errorf("ValidateDerivationPath(%q) error = %v, want %v", tt.path, err, tt.errType)
 			}
 		})
 	}
@@ -96,43 +148,41 @@ func TestValidateEntropy(t *testing.T) {
 			name:    "too short entropy",
 			entropy: []byte{0x01, 0x02, 0x03},
 			wantErr: true,
-			errType: ErrEntropyTooShort,
+			errType: ErrEntropyInvalidLength,
 		},
 		{
-			name:    "all zeros (weak)",
-			entropy: make([]byte, 16), // 128 bits of zeros
+			name:    "invalid bit length (136 bits)",
+			entropy: bytes.Repeat([]byte{0x12}, 17),
 			wantErr: true,
-			errType: ErrEntropyAllZeros,
+			errType: ErrEntropyInvalidLength,
 		},
 		{
-			name:    "all ones (poor quality)",
-			entropy: []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
+			name:    "all zeros (degenerate)",
+			entropy: make([]byte, 16),
 			wantErr: true,
-			errType: ErrEntropyPoorQuality,
+			errType: ErrEntropyDegenerate,
 		},
 		{
-			name: "good quality entropy (50% ones)",
+			name:    "all ones (degenerate)",
+			entropy: bytes.Repeat([]byte{0xff}, 16),
+			wantErr: true,
+			errType: ErrEntropyDegenerate,
+		},
+		{
+			name: "valid 128-bit entropy even with low Hamming weight (no rejection bias)",
 			entropy: []byte{
-				0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, // 10101010 repeated
-				0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, // 50% ones
+				0x01, 0x00, 0x02, 0x00, 0x04, 0x00, 0x08, 0x00,
+				0x10, 0x00, 0x20, 0x00, 0x40, 0x00, 0x80, 0x00,
 			},
 			wantErr: false,
 		},
 		{
-			name: "acceptable entropy (45% ones)",
+			name: "valid 256-bit entropy",
 			entropy: []byte{
-				0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, // 01010101 repeated
-				0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, // Mix to get ~45%
-			},
-			wantErr: false,
-		},
-		{
-			name: "256-bit good entropy",
-			entropy: []byte{
-				0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
-				0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
-				0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
-				0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+				0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0,
+				0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+				0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01,
+				0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10,
 			},
 			wantErr: false,
 		},
@@ -145,34 +195,8 @@ func TestValidateEntropy(t *testing.T) {
 				t.Errorf("ValidateEntropy() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if tt.wantErr && tt.errType != nil {
-				if !strings.Contains(err.Error(), tt.errType.Error()) {
-					t.Errorf("ValidateEntropy() error = %v, want error containing %v", err, tt.errType)
-				}
-			}
-		})
-	}
-}
-
-func TestHammingWeight(t *testing.T) {
-	tests := []struct {
-		name string
-		b    byte
-		want int
-	}{
-		{"all zeros", 0x00, 0},
-		{"all ones", 0xff, 8},
-		{"alternating 1", 0xaa, 4}, // 10101010
-		{"alternating 2", 0x55, 4}, // 01010101
-		{"single bit", 0x01, 1},
-		{"single bit", 0x80, 1},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := hammingWeight(tt.b)
-			if got != tt.want {
-				t.Errorf("hammingWeight(%08b) = %d, want %d", tt.b, got, tt.want)
+			if tt.wantErr && tt.errType != nil && !errors.Is(err, tt.errType) {
+				t.Errorf("ValidateEntropy() error = %v, want %v", err, tt.errType)
 			}
 		})
 	}

@@ -77,76 +77,78 @@ func TestPathFromMnemonic(t *testing.T) {
 			}
 
 			if err != nil {
-				t.Errorf("Unexpected error: %v", err)
-				return
+				t.Fatalf("Unexpected error: %v", err)
 			}
 
-			// Check result format: should be address:privateKey
 			parts := strings.Split(result, ":")
 			if len(parts) != 2 {
-				t.Errorf("Expected result format 'address:privateKey', got: %s", result)
-				return
+				t.Fatalf("Expected result format 'address:privateKey', got: %s", result)
 			}
-
-			// Verify address format (0x + 40 hex chars)
-			address := parts[0]
-			if !strings.HasPrefix(address, "0x") || len(address) != 42 {
-				t.Errorf("Invalid address format: %s", address)
+			if !strings.HasPrefix(parts[0], "0x") || len(parts[0]) != 42 {
+				t.Errorf("Invalid address format: %s", parts[0])
 			}
-
-			// Verify private key format (0x + 64 hex chars)
-			privateKey := parts[1]
-			if !strings.HasPrefix(privateKey, "0x") || len(privateKey) != 66 {
-				t.Errorf("Invalid private key format: %s", privateKey)
+			if !strings.HasPrefix(parts[1], "0x") || len(parts[1]) != 66 {
+				t.Errorf("Invalid private key format: %s", parts[1])
 			}
 		})
 	}
 }
 
+func TestDeriveFromMnemonic_Passphrase(t *testing.T) {
+	mnemonic := []byte("close same tongue random ice cave aim input whale salute squirrel vivid")
+	path := "m/44'/60'/0'/0/0"
+
+	dk1, err := DeriveFromMnemonic(mnemonic, "", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dk1.Zero()
+
+	dk2, err := DeriveFromMnemonic(mnemonic, "extra-passphrase", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dk2.Zero()
+
+	if dk1.Address == dk2.Address {
+		t.Errorf("expected different addresses for different passphrases, both got %s", dk1.Address)
+	}
+}
+
 func TestPathFromMnemonic_Deterministic(t *testing.T) {
-	// Test that the same mnemonic and path always produce the same result
 	mnemonic := "close same tongue random ice cave aim input whale salute squirrel vivid"
 	path := "m/44'/60'/0'/0/0"
 
-	result1, err1 := PathFromMnemonic([]byte(mnemonic), path)
-	if err1 != nil {
-		t.Fatalf("First call failed: %v", err1)
+	result1, err := PathFromMnemonic([]byte(mnemonic), path)
+	if err != nil {
+		t.Fatalf("First call failed: %v", err)
 	}
-
-	result2, err2 := PathFromMnemonic([]byte(mnemonic), path)
-	if err2 != nil {
-		t.Fatalf("Second call failed: %v", err2)
+	result2, err := PathFromMnemonic([]byte(mnemonic), path)
+	if err != nil {
+		t.Fatalf("Second call failed: %v", err)
 	}
-
 	if result1 != result2 {
 		t.Errorf("Results are not deterministic: '%s' != '%s'", result1, result2)
 	}
 }
 
 func TestPathFromMnemonic_DifferentPaths(t *testing.T) {
-	// Test that different paths produce different results
 	mnemonic := "close same tongue random ice cave aim input whale salute squirrel vivid"
-	path1 := "m/44'/60'/0'/0/0"
-	path2 := "m/44'/60'/0'/0/1"
 
-	result1, err1 := PathFromMnemonic([]byte(mnemonic), path1)
-	if err1 != nil {
-		t.Fatalf("Path1 failed: %v", err1)
+	result1, err := PathFromMnemonic([]byte(mnemonic), "m/44'/60'/0'/0/0")
+	if err != nil {
+		t.Fatalf("Path1 failed: %v", err)
 	}
-
-	result2, err2 := PathFromMnemonic([]byte(mnemonic), path2)
-	if err2 != nil {
-		t.Fatalf("Path2 failed: %v", err2)
+	result2, err := PathFromMnemonic([]byte(mnemonic), "m/44'/60'/0'/0/1")
+	if err != nil {
+		t.Fatalf("Path2 failed: %v", err)
 	}
-
 	if result1 == result2 {
 		t.Errorf("Different paths should produce different results")
 	}
 
-	// Extract addresses
 	addr1 := strings.Split(result1, ":")[0]
 	addr2 := strings.Split(result2, ":")[0]
-
 	if addr1 == addr2 {
 		t.Errorf("Different paths should produce different addresses")
 	}

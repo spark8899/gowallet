@@ -2,101 +2,50 @@ package hdwallet
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/spark8899/gowallet/internal/security"
 	"github.com/tyler-smith/go-bip39"
 )
 
-var wordList = strings.Split(alternatingWords, "\n")
-
-var wordIndexes = make(map[string]uint16, len(wordList))
-
-func init() {
-	for i, word := range wordList {
-		wordIndexes[strings.ToLower(word)] = uint16(i)
-	}
-}
-
-func Bip39GenMnemonic(size int) (string, error) {
-	entropyBytes, err := bip39.NewEntropy(size)
-	if err != nil {
+// Bip39GenMnemonic generates a BIP39 mnemonic phrase for the given entropy bit size
+// (128, 160, 192, 224, or 256 bits corresponding to 12, 15, 18, 21, or 24 words).
+func Bip39GenMnemonic(bitSize int) (string, error) {
+	if err := ValidateEntropyBitSize(bitSize); err != nil {
 		return "", err
 	}
 
-	// Validate entropy quality for security
+	entropyBytes, err := bip39.NewEntropy(bitSize)
+	if err != nil {
+		return "", fmt.Errorf("failed to generate entropy: %w", err)
+	}
+	// Always wipe entropy bytes on every exit path, including validation failures.
+	defer security.ZeroBytes(entropyBytes)
+
 	if err := ValidateEntropy(entropyBytes); err != nil {
 		return "", fmt.Errorf("entropy validation failed: %w", err)
 	}
 
-	// Generate mnemonic phrase
 	mnemonic, err := bip39.NewMnemonic(entropyBytes)
-
-	// Clear entropy from memory after use
-	defer security.ZeroBytes(entropyBytes)
-
-	return mnemonic, err
+	if err != nil {
+		return "", fmt.Errorf("failed to generate mnemonic: %w", err)
+	}
+	return mnemonic, nil
 }
 
+// Bip39MnemonicToSeed validates a BIP39 mnemonic and derives its 64-byte seed
+// with an optional BIP39 passphrase.
+// Callers must wipe the returned seed slice with security.ZeroBytes.
 func Bip39MnemonicToSeed(mnemonic []byte, password string) ([]byte, error) {
-	mnemonicStr := string(mnemonic)
-	if !bip39.IsMnemonicValid(mnemonicStr) {
-		return nil, errors.New("mnemonic not valid")
+	trimmed := bytes.TrimSpace(mnemonic)
+	if len(trimmed) == 0 {
+		return nil, errors.New("mnemonic is required")
 	}
-	return bip39.NewSeed(mnemonicStr, password), nil
-}
 
-// DCR mnemonic and seed conversion is bidirectional and doesn't follow BIP39 standard
-func DcrSeedToMnemonic(seed []byte) string {
-	var buf bytes.Buffer
-	for i, b := range seed {
-		if i != 0 {
-			buf.WriteRune(' ')
-		}
-		buf.WriteString(byteToMnemonic(b, i))
+	seed, err := bip39.NewSeedWithErrorChecking(string(trimmed), password)
+	if err != nil {
+		return nil, errors.New("mnemonic is invalid")
 	}
-	checksum := checksumByte(seed)
-	buf.WriteRune(' ')
-	buf.WriteString(byteToMnemonic(checksum, len(seed)))
-	return buf.String()
-}
-
-// DecodeMnemonics returns the decoded value that is encoded by words.  Any
-// words that are whitespace are empty are skipped.
-func DcrMnemonicToSeed(words []string) ([]byte, error) {
-	decoded := make([]byte, len(words))
-	idx := 0
-	for _, w := range words {
-		w = strings.TrimSpace(w)
-		if w == "" {
-			continue
-		}
-		b, ok := wordIndexes[strings.ToLower(w)]
-		if !ok {
-			return nil, errors.New("word %v is not in the PGP word list")
-		}
-		if int(b%2) != idx%2 {
-			return nil, errors.New("word %v is not valid at position %v, ")
-		}
-		decoded[idx] = byte(b / 2)
-		idx++
-	}
-	return decoded[:idx], nil
-}
-
-func checksumByte(data []byte) byte {
-	intermediateHash := sha256.Sum256(data)
-	return sha256.Sum256(intermediateHash[:])[0]
-}
-
-// byteToMnemonic returns the PGP word list encoding of b when found at index.
-func byteToMnemonic(b byte, index int) string {
-	bb := uint16(b) * 2
-	if index%2 != 0 {
-		bb++
-	}
-	return wordList[bb]
+	return seed, nil
 }

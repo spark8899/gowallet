@@ -108,15 +108,14 @@ Contains the business logic. Code here is not importable by external projects, e
     - **`validation.go`**: Private key strength validation
 
 - **`hdwallet`**:
-    - Implements BIP39 (Mnemonic generation and validation)
-    - Implements BIP32 (Hierarchical Deterministic Wallets)
-    - Handles derivation paths (e.g., `m/44'/60'/0'/0/0` for Ethereum)
+    - Implements BIP39 (Mnemonic generation, validation, and passphrase support)
+    - Implements BIP32/BIP44 (Hierarchical Deterministic Wallets for Ethereum/EVM)
+    - Handles derivation paths (e.g., `m/44'/60'/0'/0/0`)
     - Supports both mnemonic-based and seed-based key derivation
-    - Cross-chain address generation
-    - **`validation.go`**: Derivation path and entropy quality validation
+    - **`validation.go`**: Derivation path and entropy validation
 
 - **`security`**:
-    - **`memory.go`**: Secure memory zeroing utilities for sensitive data
+    - **`memory.go`**: Secure memory zeroing (`ZeroBytes`, `ZeroBigInt`, `ZeroECDSAPrivateKey`) and `Secret` wrapper
 
 ## Testing
 
@@ -193,26 +192,24 @@ The project uses GitHub Actions for:
 ### Built-in Validations
 
 **Private Key Validation** (`commonPrivateKey/validation.go`):
-- Ensures keys are within valid range [1, n-1] where n is curve order
-- Detects potentially weak keys (< 1000, theoretical only)
-- Validates keys don't exceed secp256k1 curve order
+- Verifies keys use the secp256k1 curve
+- Ensures keys are within valid range [1000, n-1] where n is the secp256k1 curve order
+- Rejects nil, zero, negative, or out-of-range scalars
 
-**Entropy Quality Check** (`hdwallet/validation.go`):
-- Minimum 128 bits entropy for BIP39
-- Detects all-zero entropy (weak randomness)
-- Hamming weight check: ensures 40-60% ones in binary representation
-- Catches obvious non-random patterns
+**Entropy Validation** (`hdwallet/validation.go`):
+- Enforces valid BIP39 entropy sizes (128, 160, 192, 224, 256 bits)
+- Detects degenerate RNG output (all 0x00 or all 0xff) without introducing statistical rejection bias on CSPRNG output
 
 **Derivation Path Validation** (`hdwallet/validation.go`):
 - Validates BIP32 format: `m/level1/level2/.../levelN`
-- Enforces maximum depth (10 levels)
-- Validates BIP44 purpose codes (44, 49, 84)
-- Ensures path components are valid non-negative integers
+- Enforces maximum depth (10 levels) and uint31 index bounds (`<= 2^31 - 1`)
+- Validates standard BIP purpose codes (44, 49, 84, 86)
+- Enforces hardened notation (`'`) on purpose, coin_type, and account levels
 
 **Memory Safety** (`security/memory.go`):
-- Sensitive data (entropy, seeds) are zeroed after use
-- Prevents data leakage through memory dumps
-- Uses explicit zeroing before garbage collection
+- Explicit wiping of byte slices (`clear` + `runtime.KeepAlive`), `big.Int` backing words (`n.Bits()`), intermediate BIP32 extended keys, and ECDSA private keys
+- `security.Secret` wrapper blocks accidental logging (`[REDACTED]`) and JSON/text serialization
+- CLI commands use Cobra `RunE` (no `os.Exit` inside handlers) so `defer` cleanup always executes
 
 ## Development Guidelines
 

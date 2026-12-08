@@ -1,80 +1,51 @@
 package hdwallet
 
 import (
-	"crypto/ecdsa"
+	"bytes"
 	"errors"
 	"fmt"
 
-	"github.com/btcsuite/btcd/btcutil/hdkeychain"
-	"github.com/btcsuite/btcd/chaincfg"
-	"github.com/ethereum/go-ethereum/accounts"
-	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/spark8899/gowallet/internal/security"
-	"github.com/tyler-smith/go-bip39"
 )
-func PathFromMnemonic(mnemonic []byte, pathStr string) (string, error) {
-	var err error
-	if len(mnemonic) == 0 {
-		return "", errors.New("mnemonic is required")
+
+// DeriveFromMnemonic validates a BIP39 mnemonic and derivation path, generates the seed
+// (with an optional BIP39 passphrase), derives the Ethereum key pair, and wipes the seed.
+// Callers must call dk.Zero() when finished with the returned DerivedKey.
+func DeriveFromMnemonic(mnemonic []byte, passphrase string, pathStr string) (*DerivedKey, error) {
+	if len(bytes.TrimSpace(mnemonic)) == 0 {
+		return nil, errors.New("mnemonic is required")
 	}
 
-	mnemonicStr := string(mnemonic)
-	if !bip39.IsMnemonicValid(mnemonicStr) {
-		return "", errors.New("mnemonic is invalid")
-	}
-
-	// Validate derivation path format and security
+	// Validate path before running PBKDF2 seed derivation.
 	if err := ValidateDerivationPath(pathStr); err != nil {
-		return "", fmt.Errorf("invalid derivation path: %w", err)
+		return nil, fmt.Errorf("invalid derivation path: %w", err)
 	}
 
-	seed, err := bip39.NewSeedWithErrorChecking(mnemonicStr, "")
+	seed, err := Bip39MnemonicToSeed(mnemonic, passphrase)
 	if err != nil {
-		return "", fmt.Errorf("failed to generate seed from mnemonic: %w", err)
+		return nil, err
 	}
 	defer security.ZeroBytes(seed)
 
-	path, err := accounts.ParseDerivationPath(pathStr)
+	return DeriveFromSeed(seed, pathStr)
+}
+
+// PathFromMnemonic derives an Ethereum address and hex private key formatted as "address:0xprivateKey"
+// using an empty BIP39 passphrase.
+// Prefer DeriveFromMnemonic + DerivedKey.WriteFormatted when avoiding immutable private key strings.
+func PathFromMnemonic(mnemonic []byte, pathStr string) (string, error) {
+	dk, err := DeriveFromMnemonic(mnemonic, "", pathStr)
 	if err != nil {
-		return "", fmt.Errorf("failed to parse derivation path: %w", err)
+		return "", err
 	}
+	defer dk.Zero()
 
-	// Create master private key
-	masterKey, err := hdkeychain.NewMaster(seed, &chaincfg.MainNetParams)
-	if err != nil {
-		return "", fmt.Errorf("failed to create master key: %w", err)
+	var buf bytes.Buffer
+	if err := dk.WriteFormatted(&buf); err != nil {
+		return "", err
 	}
-	//fmt.Println("masterKey:", masterKey)
-
-	// Derivation path
-	fixIssue172 := true
-	for _, n := range path {
-		if fixIssue172 && masterKey.IsAffectedByIssue172() {
-			masterKey, err = masterKey.Derive(n)
-		} else {
-			masterKey, err = masterKey.DeriveNonStandard(n)
-		}
-		if err != nil {
-			return "", fmt.Errorf("failed to derive key at path %d: %w", n, err)
-		}
-	}
-
-	//fmt.Println("masterKey:", masterKey)
-	privateKey, err := masterKey.ECPrivKey()
-	privateKeyECDSA := privateKey.ToECDSA()
-	if err != nil {
-		return "", fmt.Errorf("failed to get EC private key: %w", err)
-	}
-
-	// Get Ethereum address from public key
-	publicKey := privateKeyECDSA.Public()
-	publicKeyECDSA, ok := publicKey.(*ecdsa.PublicKey)
-	if !ok {
-		return "", errors.New("unable to get public key")
-	}
-	address := crypto.PubkeyToAddress(*publicKeyECDSA).Hex()
-
-	info := fmt.Sprintf("%v:%v", address, hexutil.Encode(crypto.FromECDSA(privateKeyECDSA)))
-	return info, nil
+	out := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
+	res := string(out)
+	security.ZeroBytes(buf.Bytes())
+	return res, nil
 }

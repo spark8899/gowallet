@@ -4,21 +4,26 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"math/big"
+
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 var (
-	// ErrPrivateKeyNil indicates the private key is nil
+	// ErrPrivateKeyNil indicates the private key or its scalar D is nil.
 	ErrPrivateKeyNil = errors.New("private key is nil")
-	// ErrPrivateKeyZero indicates the private key is zero
+	// ErrInvalidCurve indicates the key does not use the secp256k1 curve.
+	ErrInvalidCurve = errors.New("private key must use secp256k1 curve")
+	// ErrPrivateKeyZero indicates the private key scalar is zero.
 	ErrPrivateKeyZero = errors.New("private key is zero")
-	// ErrPrivateKeyTooSmall indicates a potentially weak private key
+	// ErrPrivateKeyNegative indicates the private key scalar is negative.
+	ErrPrivateKeyNegative = errors.New("private key is negative")
+	// ErrPrivateKeyTooSmall indicates a potentially weak private key.
 	ErrPrivateKeyTooSmall = errors.New("private key is too small (potentially weak)")
-	// ErrPrivateKeyTooLarge indicates the private key exceeds the curve order
+	// ErrPrivateKeyTooLarge indicates the private key equals or exceeds the curve order.
 	ErrPrivateKeyTooLarge = errors.New("private key exceeds curve order")
 )
 
-// secp256k1 curve order (n)
-// This is the order of the base point G on the secp256k1 curve
+// secp256k1 curve order (n).
 var curveOrder = new(big.Int).SetBytes([]byte{
 	0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 	0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
@@ -26,42 +31,35 @@ var curveOrder = new(big.Int).SetBytes([]byte{
 	0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41,
 })
 
-// Minimum acceptable private key value
-// We avoid very small values as they could be considered weak
-// In practice, the probability of generating such a key randomly is negligible
+// minPrivateKey is a defense-in-depth lower bound against trivially small keys.
 var minPrivateKey = big.NewInt(1000)
 
-// ValidatePrivateKey checks if an ECDSA private key meets security requirements
+// ValidatePrivateKey checks whether an ECDSA private key meets secp256k1 security requirements.
 //
 // A valid private key must:
-//  1. Not be nil
-//  2. Have a value D in the range [1, n-1] where n is the curve order
-//  3. Not be too small (avoid potential weak keys)
-//
-// Note: The probability of randomly generating a weak key is astronomically small
-// (less than 2^-128), but we check anyway for defense in depth.
+//  1. Be non-nil with a non-nil scalar D
+//  2. Use the secp256k1 curve
+//  3. Have D in the range [minPrivateKey, n-1] where n is the secp256k1 curve order
 func ValidatePrivateKey(privateKey *ecdsa.PrivateKey) error {
-	if privateKey == nil {
+	if privateKey == nil || privateKey.D == nil {
 		return ErrPrivateKeyNil
 	}
 
-	if privateKey.D == nil {
-		return ErrPrivateKeyNil
+	if privateKey.Curve != crypto.S256() {
+		return ErrInvalidCurve
 	}
 
-	// Check if key is zero
-	if privateKey.D.Sign() == 0 {
+	switch privateKey.D.Sign() {
+	case 0:
 		return ErrPrivateKeyZero
+	case -1:
+		return ErrPrivateKeyNegative
 	}
 
-	// Check if key is too small (potential weak key)
-	// Note: This is extremely paranoid - crypto/rand should never generate such a key
 	if privateKey.D.Cmp(minPrivateKey) < 0 {
 		return ErrPrivateKeyTooSmall
 	}
 
-	// Check if key exceeds curve order
-	// This should also never happen with properly generated keys
 	if privateKey.D.Cmp(curveOrder) >= 0 {
 		return ErrPrivateKeyTooLarge
 	}
